@@ -1,0 +1,82 @@
+name: Update Vite+
+
+on:
+  workflow_call:
+    inputs:
+      allow_self_hosted:
+        description: Allow running on caller self-hosted runners when vars.USE_SELF_HOSTED_RUNNER is true
+        required: false
+        type: boolean
+        default: true
+      base_branch:
+        description: Base branch for the update pull request
+        required: false
+        type: string
+        default: main
+      assignee:
+        description: GitHub username to assign to the update pull request
+        required: false
+        type: string
+        default: misraaks
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    name: Update Vite+ toolchain
+    runs-on: ${{ fromJSON((inputs.allow_self_hosted && vars.USE_SELF_HOSTED_RUNNER == 'true') && '["self-hosted", "linux"]' || '"ubuntu-26.04-arm"') }}
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up latest Vite+
+        uses: voidzero-dev/setup-vp@f73b5bad028718b08aaee25279c97aecd73644b3 # v1.23.2
+        with:
+          version: latest
+          run-install: false
+          cache: ${{ runner.environment != 'self-hosted' }}
+          cache-toolchain: ${{ runner.environment != 'self-hosted' }}
+
+      - name: Align Vite+ toolchain and install
+        id: migrate
+        run: |
+          set -euo pipefail
+          vp migrate --no-interactive --no-editor --no-hooks
+          vp install
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "changed=true" >> "${GITHUB_OUTPUT}"
+            VP_VER="$(node -p "require('./node_modules/vite-plus/package.json').version")"
+            echo "version=${VP_VER}" >> "${GITHUB_OUTPUT}"
+          else
+            echo "changed=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Validate updated toolchain
+        if: steps.migrate.outputs.changed == 'true'
+        run: vp run validate
+
+      - name: Create Pull Request
+        if: steps.migrate.outputs.changed == 'true'
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
+        with:
+          base: ${{ inputs.base_branch }}
+          branch: chore/update-vite-plus
+          commit-message: 'chore(deps): update vite-plus to ${{ steps.migrate.outputs.version }}'
+          title: 'chore(deps): update vite-plus to ${{ steps.migrate.outputs.version }}'
+          labels: dependencies
+          assignees: ${{ inputs.assignee }}
+          body: |
+            Automated lockstep Vite+ update via `vp migrate --no-interactive --no-editor --no-hooks`.
+
+            - Keeps `vite-plus` and `@voidzero-dev/vite-plus-core` catalog entries aligned in `pnpm-workspace.yaml` and `pnpm-lock.yaml`
+            - Keeps the managed Vite+ block in `AGENTS.md` up to date
+            - Verified with `vp run validate`
+          delete-branch: true

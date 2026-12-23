@@ -1,0 +1,62 @@
+name: Bug Report
+description: Report a bug in one of the reusable GitHub Actions workflows
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **Privacy Warning:** Never paste real GitHub tokens, API keys, Cloudflare secrets, or private repository names into a public GitHub issue.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue clearly, including expected vs. actual behavior.
+    validations:
+      required: true
+
+  - type: input
+    id: workflow
+    attributes:
+      label: Affected Workflow
+      placeholder: "e.g. vp-ci.yml, dependabot-label.yml, cloudflare-builds-sync.yml"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: runner
+    attributes:
+      label: Runner Type
+      options:
+        - GitHub-hosted (ubuntu-26.04-arm)
+        - GitHub-hosted (ubuntu-26.04)
+        - Self-hosted Linux runner (vars.USE_SELF_HOSTED_RUNNER=true)
+    validations:
+      required: true
+
+  - type: textarea
+    id: caller-workflow
+    attributes:
+      label: Sanitized Caller Workflow
+      description: Paste your caller workflow stub with all tokens, UUIDs, and private repo names redacted.
+      render: yaml
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Action Logs
+      description: Paste sanitized output from the failing GitHub Actions step.
+      render: text
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: redacted
+    attributes:
+      label: Sensitive Data Check
+      options:
+        - label: I have redacted all tokens, secrets, UUIDs, and private repository/host details.
+          required: true

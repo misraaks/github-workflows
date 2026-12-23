@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Validate Workflows
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate YAML syntax
+        run: |
+          set -euo pipefail
+          python3 - <<'PYEOF'
+          import glob
+          import yaml
+
+          files = sorted(glob.glob(".github/**/*.yml", recursive=True) + glob.glob(".github/**/*.yaml", recursive=True))
+          if not files:
+              raise SystemExit("No YAML files found under .github/.")
+          for path in files:
+              with open(path, "r", encoding="utf-8") as fh:
+                  yaml.safe_load(fh)
+          print(f"Validated {len(files)} YAML files.")
+          PYEOF
+
+      - name: Verify third-party actions are SHA-pinned
+        run: |
+          set -euo pipefail
+          python3 - <<'PYEOF'
+          import glob
+          import re
+          import yaml
+
+          sha_re = re.compile(r"^[^@]+@[0-9a-f]{40}$")
+          errors = []
+          for path in sorted(glob.glob(".github/workflows/*.yml")):
+              with open(path, "r", encoding="utf-8") as fh:
+                  doc = yaml.safe_load(fh)
+              for job_id, job in (doc.get("jobs") or {}).items():
+                  uses = job.get("uses")
+                  if isinstance(uses, str) and not uses.startswith("./") and not sha_re.match(uses):
+                      errors.append(f"{path} job '{job_id}': unpinned uses '{uses}'")
+                  for idx, step in enumerate(job.get("steps") or []):
+                      s_uses = step.get("uses")
+                      if isinstance(s_uses, str) and not s_uses.startswith("./") and not sha_re.match(s_uses):
+                          errors.append(f"{path} job '{job_id}' step {idx}: unpinned uses '{s_uses}'")
+          if errors:
+              for err in errors:
+                  print(f"::error::{err}")
+              raise SystemExit(1)
+          print("All workflow uses: references are SHA-pinned or local.")
+          PYEOF
+
+      - name: Install and run actionlint
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          set -euo pipefail
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "${tmp_dir}"' EXIT
+          archive="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL -o "${tmp_dir}/${archive}" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${archive}"
+          echo "${ACTIONLINT_SHA256}  ${tmp_dir}/${archive}" | sha256sum -c -
+          tar -xzf "${tmp_dir}/${archive}" -C "${tmp_dir}" actionlint
+          "${tmp_dir}/actionlint" -color
+
+      - name: Validate standalone shell scripts
+        run: |
+          set -euo pipefail
+          mapfile -t scripts < <(find . -path './.git' -prune -o -type f -name '*.sh' -print | sort)
+          if [ "${#scripts[@]}" -eq 0 ]; then
+            echo "No standalone shell scripts found."
+            exit 0
+          fi
+          for script in "${scripts[@]}"; do
+            bash -n "${script}"
+          done
+          shellcheck "${scripts[@]}"

@@ -1,0 +1,71 @@
+name: Sync Cloudflare Workers Builds Config
+
+on:
+  workflow_call:
+    inputs:
+      allow_self_hosted:
+        description: Allow running on caller self-hosted runners when vars.USE_SELF_HOSTED_RUNNER is true
+        required: false
+        type: boolean
+        default: true
+      trigger_uuid:
+        description: Cloudflare Workers Builds trigger UUID to update
+        required: true
+        type: string
+      dry_run_command:
+        description: Validation command to run before syncing cloudflare.builds.json
+        required: false
+        type: string
+        default: vp run deploy:builds:dry-run
+    secrets:
+      CLOUDFLARE_API_TOKEN:
+        description: Cloudflare API token with Workers Builds edit permission
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    name: Sync Cloudflare Builds Config
+    runs-on: ${{ fromJSON((inputs.allow_self_hosted && vars.USE_SELF_HOSTED_RUNNER == 'true') && '["self-hosted", "linux"]' || '"ubuntu-26.04-arm"') }}
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify required inputs and secrets
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          TRIGGER_UUID: ${{ inputs.trigger_uuid }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_API_TOKEN}" ]; then
+            echo "::error::Missing CLOUDFLARE_API_TOKEN secret."
+            exit 1
+          fi
+          if [ -z "${TRIGGER_UUID}" ]; then
+            echo "::error::Missing trigger_uuid input."
+            exit 1
+          fi
+
+      - name: Set up Vite+ and install dependencies
+        uses: voidzero-dev/setup-vp@f73b5bad028718b08aaee25279c97aecd73644b3 # v1.23.2
+        with:
+          cache: ${{ runner.environment != 'self-hosted' }}
+          cache-toolchain: ${{ runner.environment != 'self-hosted' }}
+
+      - name: Validate and sync Cloudflare Workers Builds config
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          TRIGGER_UUID: ${{ inputs.trigger_uuid }}
+          DRY_RUN_COMMAND: ${{ inputs.dry_run_command }}
+        run: |
+          set -euo pipefail
+          if [ -n "${DRY_RUN_COMMAND}" ]; then
+            bash -euo pipefail -c "${DRY_RUN_COMMAND}"
+          fi
+          vp exec cf builds workers edit "${TRIGGER_UUID}" --body "$(cat cloudflare.builds.json)"
