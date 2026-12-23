@@ -18,6 +18,16 @@ on:
         required: false
         type: string
         default: misraaks
+      reviewer:
+        description: GitHub username to request review from on the update pull request
+        required: false
+        type: string
+        default: misraaks
+      extra_commands:
+        description: Optional multiline bash commands to run after validating the updated toolchain
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -63,6 +73,17 @@ jobs:
         if: steps.migrate.outputs.changed == 'true'
         run: vp run validate
 
+      - name: Run extra commands
+        if: steps.migrate.outputs.changed == 'true' && inputs.extra_commands != ''
+        env:
+          EXTRA_COMMANDS: ${{ inputs.extra_commands }}
+        run: |
+          set -euo pipefail
+          tmp_script="$(mktemp)"
+          trap 'rm -f "${tmp_script}"' EXIT
+          printf '%s\n' "${EXTRA_COMMANDS}" > "${tmp_script}"
+          bash -euo pipefail "${tmp_script}"
+
       - name: Create Pull Request
         if: steps.migrate.outputs.changed == 'true'
         uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
@@ -73,6 +94,7 @@ jobs:
           title: 'chore(deps): update vite-plus to ${{ steps.migrate.outputs.version }}'
           labels: dependencies
           assignees: ${{ inputs.assignee }}
+          reviewers: ${{ inputs.reviewer }}
           body: |
             Automated lockstep Vite+ update via `vp migrate --no-interactive --no-editor --no-hooks`.
 

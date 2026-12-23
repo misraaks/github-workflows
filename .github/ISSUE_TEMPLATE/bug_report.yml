@@ -20,7 +20,7 @@ body:
     id: workflow
     attributes:
       label: Affected Workflow
-      placeholder: "e.g. vp-ci.yml, dependabot-label.yml, cloudflare-builds-sync.yml"
+      placeholder: "e.g. vp-ci.yml, vp-update.yml, cloudflare-builds-sync.yml"
     validations:
       required: true
 
