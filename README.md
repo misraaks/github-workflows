@@ -21,7 +21,7 @@ Centralized, public reusable GitHub Actions workflows for Vite+ and Cloudflare p
 ## Action Pinning Policy
 
 - **First-party calls (`misraaks/github-workflows`):** **Never SHA-pin.** Reference `@main` in caller repositories so fixes and third-party action updates roll out automatically on merge with zero tag ceremony or per-repo pin-bump churn.
-- **Third-party actions inside this repository:** Every third-party action is pinned to its full 40-character commit SHA with a `# vX.Y.Z` comment and `persist-credentials: false` on `actions/checkout`. Updates arrive centrally via weekly Dependabot PRs.
+- **Third-party actions across all repositories (public, private, and this repository):** Every third-party action is pinned to its full 40-character commit SHA with a `# vX` / `# vX.Y.Z` comment and `persist-credentials: false` on `actions/checkout`. Updates arrive via weekly grouped Dependabot PRs.
 
 ## Self-Hosted Runner Toggle (`vars.USE_SELF_HOSTED_RUNNER`)
 
@@ -112,14 +112,14 @@ on:
     branches: [main]
     paths:
       - 'cloudflare.builds.json'
-      - '.github/workflows/deploy-cloudflare-builds.yml'
+      - '.github/workflows/deploy-cloudflare.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: deploy-cloudflare-builds
+  group: deploy-cloudflare
   cancel-in-progress: false
 
 jobs:
