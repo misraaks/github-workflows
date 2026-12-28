@@ -1,0 +1,551 @@
+name: Publish Docker Image
+
+on:
+  workflow_call:
+    inputs:
+      platforms:
+        description: Target platform(s) — 'linux/arm64', 'linux/amd64', or 'linux/amd64,linux/arm64'
+        required: false
+        type: string
+        default: linux/arm64
+      allow_self_hosted:
+        description: Allow running on caller self-hosted runners when vars.USE_SELF_HOSTED_RUNNER is true
+        required: false
+        type: boolean
+        default: true
+      force_rebuild:
+        description: Force rebuild without BuildKit cache
+        required: false
+        type: boolean
+        default: false
+      tags:
+        description: Optional docker/metadata-action tags rules (overrides default latest/branch/pr/semver rules)
+        required: false
+        type: string
+        default: ''
+      extra_tags:
+        description: Optional additional docker/metadata-action tags rules appended to tags
+        required: false
+        type: string
+        default: ''
+      labels:
+        description: Optional additional docker/metadata-action labels
+        required: false
+        type: string
+        default: ''
+      build_args:
+        description: Optional multiline KEY=VALUE build arguments passed to docker/build-push-action
+        required: false
+        type: string
+        default: ''
+      smoke_test_command:
+        description: Optional shell command run with TEST_IMAGE env var before pushing or merging
+        required: false
+        type: string
+        default: ''
+      cache_scope:
+        description: Optional BuildKit GHA cache scope prefix (defaults to lowercase repository name)
+        required: false
+        type: string
+        default: ''
+      cache_mode:
+        description: BuildKit GHA cache-to mode ('max' or 'min')
+        required: false
+        type: string
+        default: max
+      dispatch_repo:
+        description: Optional owner/repo to receive an image-published repository_dispatch on non-PR, non-schedule runs
+        required: false
+        type: string
+        default: ''
+      timeout_minutes:
+        description: Build job timeout in minutes
+        required: false
+        type: number
+        default: 20
+    secrets:
+      DEPLOY_DISPATCH_TOKEN:
+        description: Optional token with repository_dispatch access to dispatch_repo
+        required: false
+      DOCKERHUB_USERNAME:
+        description: Optional Docker Hub username to authenticate base image pulls
+        required: false
+      DOCKERHUB_TOKEN:
+        description: Optional Docker Hub access token to authenticate base image pulls
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  REGISTRY: ghcr.io
+  DOCKER_BUILD_RECORD_UPLOAD: "false"
+
+jobs:
+  build-single:
+    name: Build & Publish (${{ inputs.platforms }})
+    if: ${{ !contains(inputs.platforms, ',') }}
+    runs-on: >-
+      ${{ fromJSON(
+        (inputs.allow_self_hosted && vars.USE_SELF_HOSTED_RUNNER == 'true')
+          && (inputs.platforms == 'linux/amd64' && '["self-hosted", "linux", "X64"]' || '["self-hosted", "linux", "ARM64"]')
+          || (inputs.platforms == 'linux/amd64' && '"ubuntu-26.04"' || '"ubuntu-26.04-arm"')
+      ) }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Validate platform and compute metadata config
+        id: cfg
+        env:
+          PLATFORM: ${{ inputs.platforms }}
+          REPO_FULL: ${{ github.repository }}
+          INPUT_TAGS: ${{ inputs.tags }}
+          INPUT_EXTRA_TAGS: ${{ inputs.extra_tags }}
+          INPUT_CACHE_SCOPE: ${{ inputs.cache_scope }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          case "${PLATFORM}" in
+            linux/arm64|linux/amd64) ;;
+            *)
+              echo "::error::Unsupported single-arch platform '${PLATFORM}'. Expected 'linux/arm64' or 'linux/amd64'."
+              exit 1
+              ;;
+          esac
+
+          REPO_LOWER="$(printf '%s' "${REPO_FULL}" | tr '[:upper:]' '[:lower:]')"
+          REPO_NAME="${REPO_LOWER#*/}"
+          ARCH_SLUG="${PLATFORM#linux/}"
+          SCOPE_BASE="${INPUT_CACHE_SCOPE:-${REPO_NAME}}"
+          DOCKERHUB_AUTH="false"
+          if [ -n "${DOCKERHUB_USERNAME}" ] && [ -n "${DOCKERHUB_TOKEN}" ]; then
+            DOCKERHUB_AUTH="true"
+          fi
+
+          {
+            echo "image=${REGISTRY}/${REPO_LOWER}"
+            echo "cache_scope=${SCOPE_BASE}-${ARCH_SLUG}"
+            echo "dockerhub_auth=${DOCKERHUB_AUTH}"
+          } >> "${GITHUB_OUTPUT}"
+
+          if [ -n "${INPUT_TAGS}" ]; then
+            COMBINED_TAGS="${INPUT_TAGS}"
+          else
+            COMBINED_TAGS=$(cat <<'EOF'
+          type=raw,value=latest,enable={{is_default_branch}}
+          type=ref,event=branch
+          type=ref,event=pr
+          type=semver,pattern={{version}}
+          EOF
+          )
+          fi
+          if [ -n "${INPUT_EXTRA_TAGS}" ]; then
+            COMBINED_TAGS="${COMBINED_TAGS}"$'\n'"${INPUT_EXTRA_TAGS}"
+          fi
+
+          EOF_MARKER="TAGS_EOF_${RANDOM}${RANDOM}"
+          {
+            echo "tags<<${EOF_MARKER}"
+            printf '%s\n' "${COMBINED_TAGS}"
+            echo "${EOF_MARKER}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Log in to Docker Hub
+        if: ${{ steps.cfg.outputs.dockerhub_auth == 'true' }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Log in to GitHub Container Registry
+        if: ${{ github.event_name != 'pull_request' }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
+        with:
+          images: ${{ steps.cfg.outputs.image }}
+          tags: ${{ steps.cfg.outputs.tags }}
+          labels: ${{ inputs.labels }}
+
+      - name: Build and push Docker image
+        if: ${{ inputs.smoke_test_command == '' }}
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          platforms: ${{ inputs.platforms }}
+          push: ${{ github.event_name != 'pull_request' }}
+          pull: true
+          no-cache: ${{ inputs.force_rebuild || github.event_name == 'schedule' }}
+          build-args: ${{ inputs.build_args }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          annotations: ${{ steps.meta.outputs.annotations }}
+          cache-from: ${{ runner.environment != 'self-hosted' && !(inputs.force_rebuild || github.event_name == 'schedule') && format('type=gha,scope={0}', steps.cfg.outputs.cache_scope) || '' }}
+          cache-to: ${{ runner.environment != 'self-hosted' && github.event_name != 'pull_request' && format('type=gha,mode={0},scope={1}', inputs.cache_mode, steps.cfg.outputs.cache_scope) || '' }}
+          provenance: false
+
+      - name: Build Docker image for smoke test
+        if: ${{ inputs.smoke_test_command != '' }}
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          platforms: ${{ inputs.platforms }}
+          load: true
+          push: false
+          pull: true
+          no-cache: ${{ inputs.force_rebuild || github.event_name == 'schedule' }}
+          build-args: ${{ inputs.build_args }}
+          tags: local-test:ci
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: ${{ runner.environment != 'self-hosted' && !(inputs.force_rebuild || github.event_name == 'schedule') && format('type=gha,scope={0}', steps.cfg.outputs.cache_scope) || '' }}
+          provenance: false
+
+      - name: Run smoke test
+        if: ${{ inputs.smoke_test_command != '' }}
+        env:
+          TEST_IMAGE: local-test:ci
+          SMOKE_TEST_COMMAND: ${{ inputs.smoke_test_command }}
+        run: |
+          set -euo pipefail
+          tmp_script="$(mktemp)"
+          trap 'rm -f "${tmp_script}"' EXIT
+          printf '%s\n' "${SMOKE_TEST_COMMAND}" > "${tmp_script}"
+          bash -euo pipefail "${tmp_script}"
+
+      - name: Push verified Docker image
+        if: ${{ inputs.smoke_test_command != '' && github.event_name != 'pull_request' }}
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          platforms: ${{ inputs.platforms }}
+          push: true
+          pull: false
+          build-args: ${{ inputs.build_args }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          annotations: ${{ steps.meta.outputs.annotations }}
+          cache-from: ${{ runner.environment != 'self-hosted' && !(inputs.force_rebuild || github.event_name == 'schedule') && format('type=gha,scope={0}', steps.cfg.outputs.cache_scope) || '' }}
+          cache-to: ${{ runner.environment != 'self-hosted' && format('type=gha,mode={0},scope={1}', inputs.cache_mode, steps.cfg.outputs.cache_scope) || '' }}
+          provenance: false
+
+      - name: Emit image-published dispatch
+        if: ${{ inputs.dispatch_repo != '' && github.event_name != 'pull_request' && github.event_name != 'schedule' }}
+        env:
+          DISPATCH_REPO: ${{ inputs.dispatch_repo }}
+          DISPATCH_TOKEN: ${{ secrets.DEPLOY_DISPATCH_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ -z "${DISPATCH_TOKEN}" ]; then
+            echo "::notice::DEPLOY_DISPATCH_TOKEN not set; skipping repository_dispatch to ${DISPATCH_REPO}."
+            exit 0
+          fi
+          GH_TOKEN="${DISPATCH_TOKEN}" gh api "repos/${DISPATCH_REPO}/dispatches" \
+            --method POST \
+            -f event_type=image-published \
+            -f "client_payload[repo]=${GITHUB_REPOSITORY}" \
+            -f "client_payload[sha]=${GITHUB_SHA}" \
+            -f "client_payload[trigger]=${EVENT_NAME}"
+
+  build-multi:
+    name: Build (${{ matrix.platform }})
+    if: ${{ contains(inputs.platforms, ',') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            arch_slug: amd64
+            gh_runner: '"ubuntu-26.04"'
+            sh_runner: '["self-hosted", "linux", "X64"]'
+          - platform: linux/arm64
+            arch_slug: arm64
+            gh_runner: '"ubuntu-26.04-arm"'
+            sh_runner: '["self-hosted", "linux", "ARM64"]'
+    runs-on: ${{ fromJSON((inputs.allow_self_hosted && vars.USE_SELF_HOSTED_RUNNER == 'true') && matrix.sh_runner || matrix.gh_runner) }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Validate platforms and compute image config
+        id: cfg
+        env:
+          PLATFORMS: ${{ inputs.platforms }}
+          ARCH_SLUG: ${{ matrix.arch_slug }}
+          REPO_FULL: ${{ github.repository }}
+          INPUT_CACHE_SCOPE: ${{ inputs.cache_scope }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          case "${PLATFORMS}" in
+            linux/amd64,linux/arm64|linux/arm64,linux/amd64) ;;
+            *)
+              echo "::error::Unsupported multi-arch platforms '${PLATFORMS}'. Expected 'linux/amd64,linux/arm64'."
+              exit 1
+              ;;
+          esac
+
+          REPO_LOWER="$(printf '%s' "${REPO_FULL}" | tr '[:upper:]' '[:lower:]')"
+          REPO_NAME="${REPO_LOWER#*/}"
+          SCOPE_BASE="${INPUT_CACHE_SCOPE:-${REPO_NAME}}"
+          DOCKERHUB_AUTH="false"
+          if [ -n "${DOCKERHUB_USERNAME}" ] && [ -n "${DOCKERHUB_TOKEN}" ]; then
+            DOCKERHUB_AUTH="true"
+          fi
+
+          {
+            echo "image=${REGISTRY}/${REPO_LOWER}"
+            echo "cache_scope=${SCOPE_BASE}-${ARCH_SLUG}"
+            echo "dockerhub_auth=${DOCKERHUB_AUTH}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Log in to Docker Hub
+        if: ${{ steps.cfg.outputs.dockerhub_auth == 'true' }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Log in to GitHub Container Registry
+        if: ${{ github.event_name != 'pull_request' }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
+        with:
+          images: ${{ steps.cfg.outputs.image }}
+          labels: ${{ inputs.labels }}
+
+      - name: Build Docker image for PR (${{ matrix.arch_slug }})
+        if: ${{ github.event_name == 'pull_request' }}
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          load: ${{ inputs.smoke_test_command != '' }}
+          push: false
+          pull: true
+          no-cache: ${{ inputs.force_rebuild || github.event_name == 'schedule' }}
+          build-args: ${{ inputs.build_args }}
+          tags: local-test:latest
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: ${{ runner.environment != 'self-hosted' && !inputs.force_rebuild && format('type=gha,scope={0}', steps.cfg.outputs.cache_scope) || '' }}
+          provenance: false
+
+      - name: Build and push architecture digest (${{ matrix.arch_slug }})
+        id: build
+        if: ${{ github.event_name != 'pull_request' }}
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          pull: true
+          no-cache: ${{ inputs.force_rebuild || github.event_name == 'schedule' }}
+          build-args: ${{ inputs.build_args }}
+          labels: ${{ steps.meta.outputs.labels }}
+          annotations: ${{ steps.meta.outputs.annotations }}
+          outputs: type=image,name=${{ steps.cfg.outputs.image }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: ${{ runner.environment != 'self-hosted' && !(inputs.force_rebuild || github.event_name == 'schedule') && format('type=gha,scope={0}', steps.cfg.outputs.cache_scope) || '' }}
+          cache-to: ${{ runner.environment != 'self-hosted' && format('type=gha,mode={0},scope={1}', inputs.cache_mode, steps.cfg.outputs.cache_scope) || '' }}
+          provenance: false
+
+      - name: Run smoke test (${{ matrix.arch_slug }})
+        if: ${{ inputs.smoke_test_command != '' }}
+        env:
+          TEST_IMAGE: ${{ github.event_name == 'pull_request' && 'local-test:latest' || format('{0}@{1}', steps.cfg.outputs.image, steps.build.outputs.digest) }}
+          SMOKE_TEST_COMMAND: ${{ inputs.smoke_test_command }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT_NAME}" != "pull_request" ]; then
+            docker pull "${TEST_IMAGE}"
+          fi
+          tmp_script="$(mktemp)"
+          trap 'rm -f "${tmp_script}"' EXIT
+          printf '%s\n' "${SMOKE_TEST_COMMAND}" > "${tmp_script}"
+          bash -euo pipefail "${tmp_script}"
+
+      - name: Record digest file
+        if: ${{ github.event_name != 'pull_request' }}
+        env:
+          ARCH_SLUG: ${{ matrix.arch_slug }}
+          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          mkdir -p .digests
+          printf '%s\n' "${IMAGE_DIGEST}" > ".digests/${ARCH_SLUG}.txt"
+
+      - name: Upload digest artifact for manifest merge
+        if: ${{ github.event_name != 'pull_request' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: digest-${{ matrix.arch_slug }}
+          path: .digests/${{ matrix.arch_slug }}.txt
+          retention-days: 1
+
+  merge:
+    name: Merge Multi-Arch Manifest
+    needs: [build-multi]
+    if: ${{ contains(inputs.platforms, ',') && github.event_name != 'pull_request' }}
+    runs-on: ${{ fromJSON((inputs.allow_self_hosted && vars.USE_SELF_HOSTED_RUNNER == 'true') && '["self-hosted", "linux"]' || '"ubuntu-26.04-arm"') }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download amd64 digest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: digest-amd64
+          path: .digests
+
+      - name: Download arm64 digest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: digest-arm64
+          path: .digests
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute image name and metadata tags
+        id: cfg
+        env:
+          REPO_FULL: ${{ github.repository }}
+          INPUT_TAGS: ${{ inputs.tags }}
+          INPUT_EXTRA_TAGS: ${{ inputs.extra_tags }}
+        run: |
+          set -euo pipefail
+          REPO_LOWER="$(printf '%s' "${REPO_FULL}" | tr '[:upper:]' '[:lower:]')"
+          echo "image=${REGISTRY}/${REPO_LOWER}" >> "${GITHUB_OUTPUT}"
+
+          if [ -n "${INPUT_TAGS}" ]; then
+            COMBINED_TAGS="${INPUT_TAGS}"
+          else
+            COMBINED_TAGS=$(cat <<'EOF'
+          type=raw,value=latest,enable={{is_default_branch}}
+          type=ref,event=branch
+          type=ref,event=pr
+          type=semver,pattern={{version}}
+          EOF
+          )
+          fi
+          if [ -n "${INPUT_EXTRA_TAGS}" ]; then
+            COMBINED_TAGS="${COMBINED_TAGS}"$'\n'"${INPUT_EXTRA_TAGS}"
+          fi
+
+          EOF_MARKER="TAGS_EOF_${RANDOM}${RANDOM}"
+          {
+            echo "tags<<${EOF_MARKER}"
+            printf '%s\n' "${COMBINED_TAGS}"
+            echo "${EOF_MARKER}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
+        with:
+          images: ${{ steps.cfg.outputs.image }}
+          tags: ${{ steps.cfg.outputs.tags }}
+          labels: ${{ inputs.labels }}
+
+      - name: Create and verify multi-arch manifest
+        env:
+          IMAGE: ${{ steps.cfg.outputs.image }}
+          META_TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          AMD64_DIGEST="$(tr -d '[:space:]' < .digests/amd64.txt)"
+          ARM64_DIGEST="$(tr -d '[:space:]' < .digests/arm64.txt)"
+
+          TAG_ARGS=()
+          FIRST_TAG=""
+          while IFS= read -r tag; do
+            if [ -n "${tag}" ]; then
+              TAG_ARGS+=(--tag "${tag}")
+              if [ -z "${FIRST_TAG}" ]; then
+                FIRST_TAG="${tag}"
+              fi
+            fi
+          done <<< "${META_TAGS}"
+
+          if [ "${#TAG_ARGS[@]}" -eq 0 ]; then
+            echo "::error::No tags generated by docker/metadata-action."
+            exit 1
+          fi
+
+          docker buildx imagetools create \
+            "${TAG_ARGS[@]}" \
+            "${IMAGE}@${AMD64_DIGEST}" \
+            "${IMAGE}@${ARM64_DIGEST}"
+
+          INSPECT_OUT="$(docker buildx imagetools inspect "${FIRST_TAG}")"
+          echo "${INSPECT_OUT}"
+          echo "${INSPECT_OUT}" | grep -q "linux/amd64"
+          echo "${INSPECT_OUT}" | grep -q "linux/arm64"
+
+      - name: Emit image-published dispatch
+        if: ${{ inputs.dispatch_repo != '' && github.event_name != 'pull_request' && github.event_name != 'schedule' }}
+        env:
+          DISPATCH_REPO: ${{ inputs.dispatch_repo }}
+          DISPATCH_TOKEN: ${{ secrets.DEPLOY_DISPATCH_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ -z "${DISPATCH_TOKEN}" ]; then
+            echo "::notice::DEPLOY_DISPATCH_TOKEN not set; skipping repository_dispatch to ${DISPATCH_REPO}."
+            exit 0
+          fi
+          GH_TOKEN="${DISPATCH_TOKEN}" gh api "repos/${DISPATCH_REPO}/dispatches" \
+            --method POST \
+            -f event_type=image-published \
+            -f "client_payload[repo]=${GITHUB_REPOSITORY}" \
+            -f "client_payload[sha]=${GITHUB_SHA}" \
+            -f "client_payload[trigger]=${EVENT_NAME}"
