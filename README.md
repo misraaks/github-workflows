@@ -38,7 +38,7 @@ All composite actions live under `actions/` and are referenced as `misraaks/gith
 ## Action Pinning Policy
 
 - **First-party calls (`misraaks/github-workflows`):** **Never SHA-pin.** Reference `@main` in caller repositories (and inside reusable workflows) so fixes and third-party action updates roll out automatically on merge with zero tag ceremony or per-repo pin-bump churn.
-- **Third-party actions across all repositories (public, private, and this repository):** Every third-party action is pinned to its full 40-character commit SHA with a `# vX` / `# vX.Y.Z` comment and `persist-credentials: false` on `actions/checkout`. Updates arrive via weekly grouped Dependabot PRs.
+- **Third-party actions across all repositories (public, private, and this repository):** Every third-party action is pinned to its full 40-character commit SHA with an exact `# vX.Y.Z` semver comment (never major-only `# vX`) and `persist-credentials: false` on `actions/checkout`. Updates arrive via weekly grouped Dependabot PRs.
 
 ## Self-Hosted Runner Toggle (`vars.USE_SELF_HOSTED_RUNNER`)
 

@@ -58,7 +58,7 @@ jobs:
           sha_re = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
           first_party_re = re.compile(r"^misraaks/github-workflows/.+@main$")
           uses_line_re = re.compile(r"^\s*(?:-\s*)?uses:\s*(['\"]?)([^'\"#\s]+)\1(?:\s*(#.*))?$")
-          version_comment_re = re.compile(r"^#\s*v\d+(?:\.\d+)*\b")
+          version_comment_re = re.compile(r"^#\s*v\d+\.\d+\.\d+\b")
           errors = []
 
           def check_uses(path: str, location: str, uses: object) -> None:
@@ -81,7 +81,7 @@ jobs:
                           continue
                       if sha_re.match(uses) and not version_comment_re.match(comment):
                           errors.append(
-                              f"{path}:{lineno}: SHA-pinned uses '{uses}' is missing a '# v...' version comment"
+                              f"{path}:{lineno}: SHA-pinned uses '{uses}' is missing an exact '# vX.Y.Z' semver comment"
                           )
 
           workflow_files = sorted(glob.glob(".github/workflows/*.yml"))
@@ -108,7 +108,7 @@ jobs:
                   print(f"::error::{err}")
               raise SystemExit(1)
           print(
-              f"Verified SHA pins and '# v...' comments across {len(workflow_files)} workflow(s) and {len(action_files)} composite action(s)."
+              f"Verified SHA pins and '# vX.Y.Z' comments across {len(workflow_files)} workflow(s) and {len(action_files)} composite action(s)."
           )
           PYEOF
 
