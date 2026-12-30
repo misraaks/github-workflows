@@ -1,0 +1,67 @@
+name: Set up Vite+
+description: Install Vite+ with automatic self-hosted cache gating
+
+inputs:
+  version:
+    description: Version of Vite+ to install (defaults to auto-detection from package.json/lockfile)
+    required: false
+    default: ''
+  run-install:
+    description: Whether to run vp install after setup
+    required: false
+    default: 'true'
+  working-directory:
+    description: Project directory for lockfile detection and vp install
+    required: false
+    default: ''
+  node-version:
+    description: Optional Node.js version to install via vp env use
+    required: false
+    default: ''
+  cache:
+    description: Enable dependency caching on GitHub-hosted runners when a lockfile exists (always disabled on self-hosted runners)
+    required: false
+    default: 'true'
+  cache-toolchain:
+    description: Enable toolchain caching on GitHub-hosted runners (always disabled on self-hosted runners)
+    required: false
+    default: 'true'
+
+outputs:
+  version:
+    description: Installed version of Vite+
+    value: ${{ steps.setup.outputs.version }}
+  cache-hit:
+    description: Whether the dependency cache was restored
+    value: ${{ steps.setup.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - name: Detect project lockfile
+      id: detect
+      shell: bash
+      env:
+        WORK_DIR: ${{ inputs.working-directory || '.' }}
+      run: |
+        set -euo pipefail
+        if [ -f "${WORK_DIR}/pnpm-lock.yaml" ] \
+          || [ -f "${WORK_DIR}/package-lock.json" ] \
+          || [ -f "${WORK_DIR}/yarn.lock" ] \
+          || [ -f "${WORK_DIR}/bun.lock" ] \
+          || [ -f "${WORK_DIR}/bun.lockb" ]; then
+          echo "has_lockfile=true" >> "${GITHUB_OUTPUT}"
+        else
+          echo "has_lockfile=false" >> "${GITHUB_OUTPUT}"
+        fi
+
+    - name: Set up Vite+
+      id: setup
+      uses: voidzero-dev/setup-vp@4cbb64a53e7dfdd97c7d96a8ba859a70b38ed060 # v1.23.3
+      with:
+        version: ${{ inputs.version }}
+        run-install: ${{ inputs.run-install }}
+        working-directory: ${{ inputs.working-directory }}
+        node-version: ${{ inputs.node-version }}
+        cache: ${{ inputs.cache == 'true' && steps.detect.outputs.has_lockfile == 'true' && runner.environment != 'self-hosted' }}
+        cache-toolchain: ${{ inputs.cache-toolchain == 'true' && runner.environment != 'self-hosted' }}

@@ -1,0 +1,52 @@
+name: Python uv CI
+
+on:
+  workflow_call:
+    inputs:
+      allow_self_hosted:
+        description: Allow running on caller self-hosted runners when vars.USE_SELF_HOSTED_RUNNER is true
+        required: false
+        type: boolean
+        default: true
+      commands:
+        description: Multiline bash commands to run after uv sync --locked
+        required: false
+        type: string
+        default: uv run ruff check . && uv run ruff format --check . && uv run ty check && uv run pytest
+      timeout_minutes:
+        description: Job timeout in minutes
+        required: false
+        type: number
+        default: 10
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate
+    runs-on: ${{ fromJSON((inputs.allow_self_hosted && vars.USE_SELF_HOSTED_RUNNER == 'true') && '["self-hosted", "linux"]' || '"ubuntu-26.04-arm"') }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv and sync dependencies
+        uses: misraaks/github-workflows/actions/setup-uv@main
+
+      - name: Run validation commands
+        env:
+          COMMANDS: ${{ inputs.commands }}
+        run: |
+          set -euo pipefail
+          if [ -z "${COMMANDS}" ]; then
+            echo "::error::Missing commands input."
+            exit 1
+          fi
+          tmp_script="$(mktemp)"
+          trap 'rm -f "${tmp_script}"' EXIT
+          printf '%s\n' "${COMMANDS}" > "${tmp_script}"
+          bash -euo pipefail "${tmp_script}"

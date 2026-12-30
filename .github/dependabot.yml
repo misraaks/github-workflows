@@ -1,7 +1,11 @@
 version: 2
 updates:
   - package-ecosystem: "github-actions"
-    directory: "/"
+    directories:
+      - "/"
+      - "/actions/setup-vp"
+      - "/actions/setup-uv"
+      - "/actions/commit-or-pr"
     schedule:
       interval: "weekly"
       day: "monday"
