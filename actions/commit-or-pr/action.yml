@@ -1,0 +1,152 @@
+name: Commit or Open Pull Request
+description: Open a standardized pull request or commit directly to the base branch with scoped git auth
+
+inputs:
+  mode:
+    description: Execution mode ('open-pr' or 'commit-to-main')
+    required: false
+    default: open-pr
+  token:
+    description: GitHub token used for PR creation or scoped git push
+    required: false
+    default: ${{ github.token }}
+  base:
+    description: Target base branch
+    required: false
+    default: main
+  branch:
+    description: Pull request branch name (used when mode is open-pr)
+    required: false
+    default: chore/automated-update
+  commit-message:
+    description: Git commit message
+    required: false
+    default: 'chore: automated update'
+  title:
+    description: Pull request title (defaults to commit-message when mode is open-pr)
+    required: false
+    default: ''
+  body:
+    description: Pull request body (used when mode is open-pr)
+    required: false
+    default: ''
+  add-paths:
+    description: Optional comma or newline-separated pathspecs to stage and commit
+    required: false
+    default: ''
+  labels:
+    description: Comma or newline-separated pull request labels
+    required: false
+    default: dependencies
+  assignees:
+    description: Comma or newline-separated pull request assignees
+    required: false
+    default: misraaks
+  reviewers:
+    description: Comma or newline-separated pull request reviewers
+    required: false
+    default: misraaks
+  delete-branch:
+    description: Delete the PR branch if no active pull request is associated with it
+    required: false
+    default: 'true'
+  push:
+    description: Whether to pull --rebase and push to origin when mode is commit-to-main
+    required: false
+    default: 'true'
+
+outputs:
+  pull-request-number:
+    description: Pull request number (when mode is open-pr)
+    value: ${{ steps.cpr.outputs.pull-request-number }}
+  pull-request-url:
+    description: Pull request URL (when mode is open-pr)
+    value: ${{ steps.cpr.outputs.pull-request-url }}
+  pull-request-operation:
+    description: Pull request operation performed (created, updated, or closed)
+    value: ${{ steps.cpr.outputs.pull-request-operation }}
+
+runs:
+  using: composite
+  steps:
+    - name: Validate mode
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+      run: |
+        set -euo pipefail
+        case "${MODE}" in
+          open-pr|commit-to-main) ;;
+          *)
+            echo "::error::Unsupported mode '${MODE}'. Expected 'open-pr' or 'commit-to-main'."
+            exit 1
+            ;;
+        esac
+
+    - name: Create Pull Request
+      id: cpr
+      if: ${{ inputs.mode == 'open-pr' }}
+      uses: peter-evans/create-pull-request@e5b5aa8e18f676760a46ca8f5678522165749f77 # v8.1.5
+      with:
+        token: ${{ inputs.token }}
+        base: ${{ inputs.base }}
+        branch: ${{ inputs.branch }}
+        add-paths: ${{ inputs.add-paths }}
+        commit-message: ${{ inputs.commit-message }}
+        title: ${{ inputs.title || inputs.commit-message }}
+        body: ${{ inputs.body }}
+        labels: ${{ inputs.labels }}
+        assignees: ${{ inputs.assignees }}
+        reviewers: ${{ inputs.reviewers }}
+        delete-branch: ${{ inputs.delete-branch }}
+
+    - name: Commit to base branch
+      if: ${{ inputs.mode == 'commit-to-main' }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        BASE_BRANCH: ${{ inputs.base }}
+        COMMIT_MESSAGE: ${{ inputs.commit-message }}
+        ADD_PATHS: ${{ inputs.add-paths }}
+        SHOULD_PUSH: ${{ inputs.push }}
+      run: |
+        set -euo pipefail
+        git config user.name "github-actions[bot]"
+        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+        if [ -n "${ADD_PATHS}" ]; then
+          mapfile -t PATHSPECS < <(printf '%s\n' "${ADD_PATHS}" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -v '^$')
+          if [ "${#PATHSPECS[@]}" -eq 0 ]; then
+            echo "::error::add-paths did not contain any valid pathspecs."
+            exit 1
+          fi
+          git add -- "${PATHSPECS[@]}"
+        else
+          git add -A
+        fi
+
+        if git diff --cached --quiet; then
+          echo "No staged changes to commit."
+          exit 0
+        fi
+
+        git commit -m "${COMMIT_MESSAGE}"
+
+        if [ "${SHOULD_PUSH}" = "true" ]; then
+          if [ -z "${GH_TOKEN}" ]; then
+            echo "::error::Missing token required to push commit to ${BASE_BRANCH}."
+            exit 1
+          fi
+
+          # Use scoped per-command auth since checkout runs with persist-credentials: false
+          GIT_AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 | tr -d '\n')"
+          git_auth() {
+            GIT_CONFIG_COUNT=1 \
+              GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+              GIT_CONFIG_VALUE_0="${GIT_AUTH_HEADER}" \
+              git "$@"
+          }
+
+          git_auth pull --rebase origin "${BASE_BRANCH}"
+          git_auth push origin "HEAD:${BASE_BRANCH}"
+        fi

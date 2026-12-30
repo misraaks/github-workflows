@@ -48,12 +48,10 @@ jobs:
           persist-credentials: false
 
       - name: Set up latest Vite+
-        uses: voidzero-dev/setup-vp@f73b5bad028718b08aaee25279c97aecd73644b3 # v1.23.2
+        uses: misraaks/github-workflows/actions/setup-vp@main
         with:
           version: latest
           run-install: false
-          cache: ${{ runner.environment != 'self-hosted' }}
-          cache-toolchain: ${{ runner.environment != 'self-hosted' }}
 
       - name: Align Vite+ toolchain and install
         id: migrate
@@ -61,9 +59,16 @@ jobs:
           set -euo pipefail
           vp migrate --no-interactive --no-editor --no-hooks
           vp install
+          VP_VER="$(node -p "require('./node_modules/vite-plus/package.json').version")"
+          if [ -z "${VP_VER}" ]; then
+            echo "::error::Failed to determine installed vite-plus version."
+            exit 1
+          fi
+          if [ -f Dockerfile ] && grep -Eq '^ARG VP_VERSION=' Dockerfile; then
+            sed -i -E "s|^(ARG VP_VERSION=)[^[:space:]#]*|\1${VP_VER}|" Dockerfile
+          fi
           if [ -n "$(git status --porcelain)" ]; then
             echo "changed=true" >> "${GITHUB_OUTPUT}"
-            VP_VER="$(node -p "require('./node_modules/vite-plus/package.json').version")"
             echo "version=${VP_VER}" >> "${GITHUB_OUTPUT}"
           else
             echo "changed=false" >> "${GITHUB_OUTPUT}"
@@ -86,7 +91,7 @@ jobs:
 
       - name: Create Pull Request
         if: steps.migrate.outputs.changed == 'true'
-        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
+        uses: misraaks/github-workflows/actions/commit-or-pr@main
         with:
           base: ${{ inputs.base_branch }}
           branch: chore/update-vite-plus
@@ -99,6 +104,6 @@ jobs:
             Automated lockstep Vite+ update via `vp migrate --no-interactive --no-editor --no-hooks`.
 
             - Keeps `vite-plus` and `@voidzero-dev/vite-plus-core` catalog entries aligned in `pnpm-workspace.yaml` and `pnpm-lock.yaml`
+            - Keeps `ARG VP_VERSION` in `Dockerfile` synced when present
             - Keeps the managed Vite+ block in `AGENTS.md` up to date
             - Verified with `vp run validate`
-          delete-branch: true

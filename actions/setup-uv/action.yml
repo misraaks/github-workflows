@@ -1,0 +1,84 @@
+name: Set up uv
+description: Install uv with automatic self-hosted cache gating and optional uv sync --locked
+
+inputs:
+  version:
+    description: Version of uv to install (defaults to pyproject.toml or latest)
+    required: false
+    default: ''
+  python-version:
+    description: Optional Python version to set via UV_PYTHON
+    required: false
+    default: ''
+  working-directory:
+    description: Working directory for uv setup, lockfile detection, and sync
+    required: false
+    default: ''
+  sync:
+    description: Whether to run uv sync --locked when uv.lock exists
+    required: false
+    default: 'true'
+  enable-cache:
+    description: Enable GitHub Actions cache on GitHub-hosted runners (always disabled on self-hosted runners)
+    required: false
+    default: 'true'
+  cache-dependency-glob:
+    description: Optional cache dependency glob (defaults to uv.lock when sync is true and uv.lock exists)
+    required: false
+    default: ''
+
+outputs:
+  uv-version:
+    description: Installed version of uv
+    value: ${{ steps.setup.outputs.uv-version }}
+  cache-hit:
+    description: Whether a uv cache entry was restored
+    value: ${{ steps.setup.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - name: Detect uv lockfile and cache config
+      id: detect
+      shell: bash
+      env:
+        WORK_DIR: ${{ inputs.working-directory || '.' }}
+        SYNC_ENABLED: ${{ inputs.sync }}
+        INPUT_CACHE_GLOB: ${{ inputs.cache-dependency-glob }}
+      run: |
+        set -euo pipefail
+        if [ -f "${WORK_DIR}/uv.lock" ]; then
+          HAS_LOCKFILE="true"
+        else
+          HAS_LOCKFILE="false"
+        fi
+
+        if [ -n "${INPUT_CACHE_GLOB}" ]; then
+          CACHE_GLOB="${INPUT_CACHE_GLOB}"
+        elif [ "${SYNC_ENABLED}" = "true" ] && [ "${HAS_LOCKFILE}" = "true" ]; then
+          CACHE_GLOB="uv.lock"
+        else
+          CACHE_GLOB=""
+        fi
+
+        {
+          echo "has_lockfile=${HAS_LOCKFILE}"
+          echo "cache_glob=${CACHE_GLOB}"
+        } >> "${GITHUB_OUTPUT}"
+
+    - name: Set up uv
+      id: setup
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        version: ${{ inputs.version }}
+        python-version: ${{ inputs.python-version }}
+        working-directory: ${{ inputs.working-directory || github.workspace }}
+        enable-cache: ${{ inputs.enable-cache == 'true' && runner.environment != 'self-hosted' && steps.detect.outputs.cache_glob != '' }}
+        cache-dependency-glob: ${{ steps.detect.outputs.cache_glob }}
+        ignore-nothing-to-cache: 'true'
+
+    - name: Sync Python dependencies
+      if: ${{ inputs.sync == 'true' && steps.detect.outputs.has_lockfile == 'true' }}
+      shell: bash
+      working-directory: ${{ inputs.working-directory || '.' }}
+      run: uv sync --locked

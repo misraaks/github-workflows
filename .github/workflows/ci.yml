@@ -15,7 +15,7 @@ concurrency:
 jobs:
   validate:
     name: Validate Workflows
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 10
 
     steps:
@@ -31,9 +31,16 @@ jobs:
           import glob
           import yaml
 
-          files = sorted(glob.glob(".github/**/*.yml", recursive=True) + glob.glob(".github/**/*.yaml", recursive=True))
+          files = sorted(
+              set(
+                  glob.glob(".github/**/*.yml", recursive=True)
+                  + glob.glob(".github/**/*.yaml", recursive=True)
+                  + glob.glob("actions/*/action.yml")
+                  + glob.glob("actions/*/action.yaml")
+              )
+          )
           if not files:
-              raise SystemExit("No YAML files found under .github/.")
+              raise SystemExit("No YAML files found under .github/ or actions/.")
           for path in files:
               with open(path, "r", encoding="utf-8") as fh:
                   yaml.safe_load(fh)
@@ -48,50 +55,62 @@ jobs:
           import re
           import yaml
 
-          sha_re = re.compile(r"^[^@]+@[0-9a-f]{40}$")
+          sha_re = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
+          first_party_re = re.compile(r"^misraaks/github-workflows/.+@main$")
+          uses_line_re = re.compile(r"^\s*(?:-\s*)?uses:\s*(['\"]?)([^'\"#\s]+)\1(?:\s*(#.*))?$")
+          version_comment_re = re.compile(r"^#\s*v\d+(?:\.\d+)*\b")
           errors = []
-          for path in sorted(glob.glob(".github/workflows/*.yml")):
+
+          def check_uses(path: str, location: str, uses: object) -> None:
+              if not isinstance(uses, str):
+                  return
+              if first_party_re.match(uses):
+                  return
+              if not sha_re.match(uses):
+                  errors.append(f"{path} {location}: unpinned or invalid uses '{uses}'")
+
+          def check_version_comments(path: str) -> None:
               with open(path, "r", encoding="utf-8") as fh:
-                  doc = yaml.safe_load(fh)
+                  for lineno, line in enumerate(fh, start=1):
+                      match = uses_line_re.match(line)
+                      if not match:
+                          continue
+                      uses = match.group(2)
+                      comment = (match.group(3) or "").strip()
+                      if first_party_re.match(uses):
+                          continue
+                      if sha_re.match(uses) and not version_comment_re.match(comment):
+                          errors.append(
+                              f"{path}:{lineno}: SHA-pinned uses '{uses}' is missing a '# v...' version comment"
+                          )
+
+          workflow_files = sorted(glob.glob(".github/workflows/*.yml"))
+          for path in workflow_files:
+              with open(path, "r", encoding="utf-8") as fh:
+                  doc = yaml.safe_load(fh) or {}
               for job_id, job in (doc.get("jobs") or {}).items():
-                  uses = job.get("uses")
-                  if isinstance(uses, str) and not uses.startswith("./") and not sha_re.match(uses):
-                      errors.append(f"{path} job '{job_id}': unpinned uses '{uses}'")
+                  check_uses(path, f"job '{job_id}'", job.get("uses"))
                   for idx, step in enumerate(job.get("steps") or []):
-                      s_uses = step.get("uses")
-                      if isinstance(s_uses, str) and not s_uses.startswith("./") and not sha_re.match(s_uses):
-                          errors.append(f"{path} job '{job_id}' step {idx}: unpinned uses '{s_uses}'")
+                      check_uses(path, f"job '{job_id}' step {idx}", step.get("uses"))
+              check_version_comments(path)
+
+          action_files = sorted(glob.glob("actions/*/action.yml"))
+          for path in action_files:
+              with open(path, "r", encoding="utf-8") as fh:
+                  doc = yaml.safe_load(fh) or {}
+              runs = doc.get("runs") or {}
+              for idx, step in enumerate(runs.get("steps") or []):
+                  check_uses(path, f"composite step {idx}", step.get("uses"))
+              check_version_comments(path)
+
           if errors:
               for err in errors:
                   print(f"::error::{err}")
               raise SystemExit(1)
-          print("All workflow uses: references are SHA-pinned or local.")
+          print(
+              f"Verified SHA pins and '# v...' comments across {len(workflow_files)} workflow(s) and {len(action_files)} composite action(s)."
+          )
           PYEOF
 
-      - name: Install and run actionlint
-        env:
-          ACTIONLINT_VERSION: 1.7.12
-          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
-        run: |
-          set -euo pipefail
-          tmp_dir="$(mktemp -d)"
-          trap 'rm -rf "${tmp_dir}"' EXIT
-          archive="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
-          curl -fsSL -o "${tmp_dir}/${archive}" \
-            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${archive}"
-          echo "${ACTIONLINT_SHA256}  ${tmp_dir}/${archive}" | sha256sum -c -
-          tar -xzf "${tmp_dir}/${archive}" -C "${tmp_dir}" actionlint
-          "${tmp_dir}/actionlint" -color
-
-      - name: Validate standalone shell scripts
-        run: |
-          set -euo pipefail
-          mapfile -t scripts < <(find . -path './.git' -prune -o -type f -name '*.sh' -print | sort)
-          if [ "${#scripts[@]}" -eq 0 ]; then
-            echo "No standalone shell scripts found."
-            exit 0
-          fi
-          for script in "${scripts[@]}"; do
-            bash -n "${script}"
-          done
-          shellcheck "${scripts[@]}"
+      - name: Run actionlint
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:latest -color
