@@ -9,7 +9,7 @@ Centralized, public reusable GitHub Actions workflows and composite actions for 
 | Workflow | Purpose | Runner Support | Inputs (Defaults) | Secrets |
 | :--- | :--- | :--- | :--- | :--- |
 | [`vp-ci.yml`](.github/workflows/vp-ci.yml) | Runs `actions/setup-vp@main`, `vp run validate`, and optional extra shell commands | Caller-scoped self-hosted toggle or `ubuntu-26.04-arm` | `allow_self_hosted` (`true`), `extra_commands` (`""`), `timeout_minutes` (`15`) | `CLOUDFLARE_API_TOKEN` (optional) |
-| [`vp-update.yml`](.github/workflows/vp-update.yml) | Runs `vp migrate --no-interactive --no-editor --no-hooks`, `vp install`, auto-syncs `ARG VP_VERSION` in `Dockerfile` (when present), runs `vp run validate` + optional extra commands, and opens a PR via `actions/commit-or-pr@main` | Caller-scoped self-hosted toggle or `ubuntu-26.04-arm` | `allow_self_hosted` (`true`), `base_branch` (`main`), `assignee` (`misraaks`), `reviewer` (`misraaks`), `extra_commands` (`""`) | None (`GITHUB_TOKEN`) |
+| [`vp-update.yml`](.github/workflows/vp-update.yml) | Runs `vp migrate --no-interactive --no-editor --no-hooks`, `vp install`, auto-syncs `ARG VP_VERSION` in `Dockerfile` (when present), runs `vp run validate` + optional extra commands, opens a PR via `actions/commit-or-pr@main`, and optionally dispatches `trigger_ci_workflow` on `Protect main` repos | Caller-scoped self-hosted toggle or `ubuntu-26.04-arm` | `allow_self_hosted` (`true`), `base_branch` (`main`), `assignee` (`misraaks`), `reviewer` (`misraaks`), `extra_commands` (`""`), `trigger_ci_workflow` (`""`) | None (`GITHUB_TOKEN`) |
 | [`cloudflare-sync.yml`](.github/workflows/cloudflare-sync.yml) | Validates `CLOUDFLARE_API_TOKEN`, runs `actions/setup-vp@main`, and executes Cloudflare sync commands (Workers Builds, WAF, cache, rate-limit rules, etc.) | Caller-scoped self-hosted toggle or `ubuntu-26.04-arm` | `allow_self_hosted` (`true`), `commands` (`vp run deploy:cloudflare`), `timeout_minutes` (`10`) | `CLOUDFLARE_API_TOKEN` (required) |
 | [`docker-publish.yml`](.github/workflows/docker-publish.yml) | Optionally runs `pre_build_command`, builds, optionally smoke-tests, and publishes single-arch (`linux/arm64` or `linux/amd64`) or native multi-arch (`linux/amd64,linux/arm64`) images to GHCR, prunes untagged GHCR versions (`actions/ghcr-cleanup@main`), and optionally emits `image-published` `repository_dispatch`. Push, merge, cleanup, and dispatch run only on non-PR default-branch or tag refs. | Architecture-matched self-hosted (`ARM64`/`X64`) or `ubuntu-26.04-arm`/`ubuntu-26.04` (merge and post-publish on `["self-hosted", "linux"]` or `ubuntu-26.04-arm`) | `platforms` (`linux/arm64`), `allow_self_hosted` (`true`), `force_rebuild` (`false`), `tags` (`""`), `extra_tags` (`""`), `labels` (`""`), `build_args` (`""`), `pre_build_command` (`""`), `smoke_test_command` (`""`), `cache_scope` (`""`), `cache_mode` (`max`), `dispatch_repo` (`""`), `cleanup_ghcr` (`true`), `cleanup_package_name` (`""`), `cleanup_cut_off` (`14d`), `cleanup_keep_n_most_recent` (`5`), `timeout_minutes` (`20`) | `DEPLOY_DISPATCH_TOKEN`, `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN` (all optional) |
 | [`uv-ci.yml`](.github/workflows/uv-ci.yml) | Runs `actions/setup-uv@main` (with `uv sync --locked` when `uv.lock` exists) and executes Python validation commands | Caller-scoped self-hosted toggle or `ubuntu-26.04-arm` | `allow_self_hosted` (`true`), `commands` (`uv run ruff check . && uv run ruff format --check . && uv run ty check && uv run pytest`), `timeout_minutes` (`10`) | None |
@@ -27,8 +27,8 @@ All composite actions live under `actions/` and are referenced as `misraaks/gith
 
 ## Self-Validation & Dependabot
 
-- **Self-validation ([`ci.yml`](.github/workflows/ci.yml)):** Runs on `ubuntu-26.04-arm` for PRs targeting `main` and `workflow_dispatch`. Parses all YAML files under `.github/` and `actions/*/action.{yml,yaml}`, verifies every third-party `uses:` across `.github/workflows/*.yml` and `actions/*/action.yml` is pinned to a 40-character commit SHA with an exact `# vX.Y.Z` semver comment (exempting first-party `misraaks/github-workflows/*@main`), runs `actions/ghcr-cleanup` unit tests, and runs the official upstream `rhysd/actionlint:latest` Docker image (bundling `shellcheck` and `pyflakes`).
-- **Centralized Dependabot grouping ([`.github/dependabot.yml`](.github/dependabot.yml)):** Tracks `github-actions` across `directories: ["/", "/actions/setup-vp", "/actions/setup-uv", "/actions/commit-or-pr"]` in a single weekly Monday morning grouped PR (`groups.actions.patterns: ["*"]`, 7-day cooldown).
+- **Self-validation ([`ci.yml`](.github/workflows/ci.yml)):** Runs on `ubuntu-26.04-arm` for pushes to `main` (ignoring `**.md`), unfiltered PRs targeting `main`, and `workflow_dispatch`. Parses all YAML files under `.github/` and `actions/*/action.{yml,yaml}`, verifies every third-party `uses:` across `.github/workflows/*.{yml,yaml}` and `actions/*/action.{yml,yaml}` is pinned to a 40-character commit SHA with an exact `# vX.Y.Z` semver comment (exempting first-party `misraaks/github-workflows/*@main`), runs `actions/ghcr-cleanup` unit tests, and runs the official upstream `rhysd/actionlint:latest` Docker image (bundling `shellcheck` and `pyflakes`).
+- **Centralized Dependabot grouping ([`.github/dependabot.yml`](.github/dependabot.yml)):** Tracks `github-actions` across `directories: ["/", "/actions/setup-vp", "/actions/setup-uv", "/actions/commit-or-pr", "/actions/ghcr-cleanup"]` in a single weekly Monday morning grouped PR (`groups.actions.patterns: ["*"]`, 7-day cooldown).
 
 ## Dependency Update & Review Policy
 
@@ -59,12 +59,16 @@ Caller stubs omit inputs that match the workflow defaults (`allow_self_hosted: t
 
 ### `vp-ci.yml`
 
-Offline checks (including `build` and offline `deploy:dry-run`) live in `vite.config.ts` `validate.dependsOn`; use `extra_commands` only for token-gated or environment-specific checks such as `vp run deploy:cloudflare:dry-run`:
+Offline checks (including `build` and offline `deploy:dry-run`) live in `vite.config.ts` `validate.dependsOn`; use `extra_commands` only for token-gated or environment-specific checks such as `vp run deploy:cloudflare:dry-run`. Use job ID `ci` so the emitted check context is `ci / Validate`:
+
+- **Private repos**: Trigger on `pull_request` (with optional `paths-ignore`) + `workflow_dispatch` (omit `on.push` to avoid redundant post-merge minutes).
+- **Public `Protect main` repos**: Trigger on `push` (with `paths-ignore: ['**.md']`) + **unfiltered** `pull_request` + `workflow_dispatch`, and set `allow_self_hosted: false`.
 
 ```yaml
 name: CI
 
 on:
+  # Public repos: add push: { branches: [main], paths-ignore: ['**.md'] } and omit paths-ignore on pull_request
   pull_request:
     branches: [main]
     paths-ignore:
@@ -82,7 +86,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  validate:
+  ci:
     uses: misraaks/github-workflows/.github/workflows/vp-ci.yml@main
     with:
       extra_commands: |
@@ -115,7 +119,12 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      # actions: write # required only when setting trigger_ci_workflow on Protect main repos
     uses: misraaks/github-workflows/.github/workflows/vp-update.yml@main
+    # Public Protect main repos:
+    # with:
+    #   allow_self_hosted: false
+    #   trigger_ci_workflow: ci.yml
 ```
 
 ### `cloudflare-sync.yml`
@@ -127,7 +136,7 @@ on:
   push:
     branches: [main]
     paths:
-      - 'cloudflare*.json'
+      - 'cloudflare.*.json'
       - '.github/workflows/deploy-cloudflare.yml'
   workflow_dispatch:
 
@@ -139,7 +148,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  sync:
+  deploy:
     uses: misraaks/github-workflows/.github/workflows/cloudflare-sync.yml@main
     secrets:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -210,7 +219,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  validate:
+  ci:
     uses: misraaks/github-workflows/.github/workflows/uv-ci.yml@main
 ```
 

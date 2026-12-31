@@ -28,18 +28,19 @@ on:
         required: false
         type: string
         default: ''
+      trigger_ci_workflow:
+        description: 'Optional workflow filename (e.g. ci.yml) to dispatch on the update PR branch via gh workflow run (requires caller actions: write permission and workflow_dispatch on the target workflow)'
+        required: false
+        type: string
+        default: ''
 
-permissions:
-  contents: read
-
+# Inherits explicit minimal permissions from the caller job
+# (contents: write, pull-requests: write, plus optional actions: write when trigger_ci_workflow is set).
 jobs:
   update:
     name: Update Vite+ toolchain
     runs-on: ${{ fromJSON((inputs.allow_self_hosted && vars.USE_SELF_HOSTED_RUNNER == 'true') && '["self-hosted", "linux"]' || '"ubuntu-26.04-arm"') }}
     timeout-minutes: 15
-    permissions:
-      contents: write
-      pull-requests: write
 
     steps:
       - name: Checkout repository
@@ -90,6 +91,7 @@ jobs:
           bash -euo pipefail "${tmp_script}"
 
       - name: Create Pull Request
+        id: cpr
         if: steps.migrate.outputs.changed == 'true'
         uses: misraaks/github-workflows/actions/commit-or-pr@main
         with:
@@ -107,3 +109,12 @@ jobs:
             - Keeps `ARG VP_VERSION` in `Dockerfile` synced when present
             - Keeps the managed Vite+ block in `AGENTS.md` up to date
             - Verified with `vp run validate`
+
+      - name: Trigger CI workflow on update PR
+        if: steps.migrate.outputs.changed == 'true' && inputs.trigger_ci_workflow != '' && steps.cpr.outputs.pull-request-url != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WORKFLOW_FILE: ${{ inputs.trigger_ci_workflow }}
+        run: |
+          set -euo pipefail
+          gh workflow run "${WORKFLOW_FILE}" --ref chore/update-vite-plus

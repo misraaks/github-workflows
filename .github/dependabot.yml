@@ -6,6 +6,7 @@ updates:
       - "/actions/setup-vp"
       - "/actions/setup-uv"
       - "/actions/commit-or-pr"
+      - "/actions/ghcr-cleanup"
     schedule:
       interval: "weekly"
       day: "monday"
