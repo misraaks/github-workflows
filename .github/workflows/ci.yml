@@ -1,6 +1,9 @@
 name: CI
 
 on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md']
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -84,7 +87,12 @@ jobs:
                               f"{path}:{lineno}: SHA-pinned uses '{uses}' is missing an exact '# vX.Y.Z' semver comment"
                           )
 
-          workflow_files = sorted(glob.glob(".github/workflows/*.yml"))
+          workflow_files = sorted(
+              set(
+                  glob.glob(".github/workflows/*.yml")
+                  + glob.glob(".github/workflows/*.yaml")
+              )
+          )
           for path in workflow_files:
               with open(path, "r", encoding="utf-8") as fh:
                   doc = yaml.safe_load(fh) or {}
@@ -94,7 +102,12 @@ jobs:
                       check_uses(path, f"job '{job_id}' step {idx}", step.get("uses"))
               check_version_comments(path)
 
-          action_files = sorted(glob.glob("actions/*/action.yml"))
+          action_files = sorted(
+              set(
+                  glob.glob("actions/*/action.yml")
+                  + glob.glob("actions/*/action.yaml")
+              )
+          )
           for path in action_files:
               with open(path, "r", encoding="utf-8") as fh:
                   doc = yaml.safe_load(fh) or {}

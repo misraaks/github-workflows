@@ -19,8 +19,8 @@ body:
   - type: input
     id: workflow
     attributes:
-      label: Affected Workflow
-      placeholder: "e.g. vp-ci.yml, vp-update.yml, cloudflare-sync.yml, docker-publish.yml, uv-ci.yml"
+      label: Affected Workflow or Composite Action
+      placeholder: "e.g. vp-ci.yml, vp-update.yml, cloudflare-sync.yml, docker-publish.yml, uv-ci.yml, setup-vp, setup-uv, commit-or-pr, ghcr-cleanup"
     validations:
       required: true
 
