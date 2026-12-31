@@ -112,5 +112,8 @@ jobs:
           )
           PYEOF
 
+      - name: Run action unit tests
+        run: python3 -m unittest discover -s actions/ghcr-cleanup -p "test_*.py" -v
+
       - name: Run actionlint
         run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:latest -color

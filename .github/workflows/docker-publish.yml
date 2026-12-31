@@ -558,44 +558,12 @@ jobs:
       packages: write
 
     steps:
-      - name: Compute GHCR cleanup config
-        id: cleanup_cfg
-        if: ${{ inputs.cleanup_ghcr }}
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          OWNER: ${{ github.repository_owner }}
-          OWNER_TYPE: ${{ github.event.repository.owner.type }}
-          REPO_FULL: ${{ github.repository }}
-          INPUT_PACKAGE_NAME: ${{ inputs.cleanup_package_name }}
-        run: |
-          set -euo pipefail
-          REPO_LOWER="$(printf '%s' "${REPO_FULL}" | tr '[:upper:]' '[:lower:]')"
-          DEFAULT_PKG="${REPO_LOWER#*/}"
-          PACKAGE_NAME="$(printf '%s' "${INPUT_PACKAGE_NAME:-${DEFAULT_PKG}}" | tr '[:upper:]' '[:lower:]')"
-
-          RESOLVED_OWNER_TYPE="${OWNER_TYPE}"
-          if [ -z "${RESOLVED_OWNER_TYPE}" ]; then
-            RESOLVED_OWNER_TYPE="$(gh api "repos/${REPO_FULL}" --jq '.owner.type')"
-          fi
-          if [ "${RESOLVED_OWNER_TYPE}" = "Organization" ]; then
-            ACCOUNT="${OWNER}"
-          else
-            ACCOUNT="user"
-          fi
-
-          {
-            echo "account=${ACCOUNT}"
-            echo "package_name=${PACKAGE_NAME}"
-          } >> "${GITHUB_OUTPUT}"
-
       - name: Prune untagged GHCR versions
         if: ${{ inputs.cleanup_ghcr }}
-        uses: snok/container-retention-policy@d3bdcf5ce9b05f685154e4a16c39233b245e3d53 # v3.1.0
+        uses: misraaks/github-workflows/actions/ghcr-cleanup@main
         with:
-          account: ${{ steps.cleanup_cfg.outputs.account }}
           token: ${{ secrets.GITHUB_TOKEN }}
-          image-names: ${{ steps.cleanup_cfg.outputs.package_name }}
-          tag-selection: untagged
+          package: ${{ inputs.cleanup_package_name }}
           cut-off: ${{ inputs.cleanup_cut_off }}
           keep-n-most-recent: ${{ inputs.cleanup_keep_n_most_recent }}
 

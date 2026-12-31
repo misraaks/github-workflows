@@ -9,6 +9,8 @@
 secrets/
 
 # Local caches / temporary files
+__pycache__/
+*.pyc
 *.log
 *.tmp
 .DS_Store
