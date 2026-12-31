@@ -40,6 +40,12 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: Set up uv
+      uses: misraaks/github-workflows/actions/setup-uv@main
+      with:
+        sync: 'false'
+        enable-cache: 'false'
+
     - name: Prune untagged GHCR versions
       id: cleanup
       shell: bash
@@ -56,8 +62,4 @@ runs:
         INPUT_DRY_RUN: ${{ inputs.dry-run }}
       run: |
         set -euo pipefail
-        if ! command -v python3 >/dev/null 2>&1; then
-          echo "::error::python3 is required to run actions/ghcr-cleanup but was not found on PATH."
-          exit 1
-        fi
-        python3 "${ACTION_PATH}/ghcr_cleanup.py"
+        uv run --no-project --python '>=3.12' "${ACTION_PATH}/ghcr_cleanup.py"

@@ -59,7 +59,7 @@ jobs:
           set -euo pipefail
           vp migrate --no-interactive --no-editor --no-hooks
           vp install
-          VP_VER="$(node -p "require('./node_modules/vite-plus/package.json').version")"
+          VP_VER="$(jq -r '.version // empty' node_modules/vite-plus/package.json)"
           if [ -z "${VP_VER}" ]; then
             echo "::error::Failed to determine installed vite-plus version."
             exit 1
