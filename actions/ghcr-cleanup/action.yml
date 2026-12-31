@@ -1,0 +1,63 @@
+name: GHCR Cleanup
+description: Prune untagged GHCR container package versions while preserving tagged images, multi-arch children, attestations, and recent versions
+
+inputs:
+  token:
+    description: GitHub token with packages:write permission
+    required: false
+    default: ${{ github.token }}
+  package:
+    description: GHCR container package name to prune (defaults to lowercase repository name)
+    required: false
+    default: ''
+  cut-off:
+    description: Minimum age before untagged versions are eligible for deletion (e.g., 14d, 24h, or integer days)
+    required: false
+    default: 14d
+  keep-n-most-recent:
+    description: Minimum number of most recent package versions to always retain
+    required: false
+    default: '5'
+  dry-run:
+    description: Log versions that would be deleted without deleting them
+    required: false
+    default: 'false'
+
+outputs:
+  deleted-count:
+    description: Number of untagged package versions deleted (or matched in dry-run mode)
+    value: ${{ steps.cleanup.outputs.deleted_count }}
+  protected-count:
+    description: Number of old untagged versions skipped because they are referenced by kept multi-arch manifests or attestations
+    value: ${{ steps.cleanup.outputs.protected_count }}
+  failed-count:
+    description: Number of deletion requests that failed
+    value: ${{ steps.cleanup.outputs.failed_count }}
+  remaining-count:
+    description: Number of package versions remaining after cleanup
+    value: ${{ steps.cleanup.outputs.remaining_count }}
+
+runs:
+  using: composite
+  steps:
+    - name: Prune untagged GHCR versions
+      id: cleanup
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        GH_TOKEN: ${{ inputs.token }}
+        GITHUB_ACTOR: ${{ github.actor }}
+        GITHUB_REPOSITORY: ${{ github.repository }}
+        GITHUB_REPOSITORY_OWNER: ${{ github.repository_owner }}
+        OWNER_TYPE: ${{ github.event.repository.owner.type }}
+        INPUT_PACKAGE: ${{ inputs.package }}
+        INPUT_CUT_OFF: ${{ inputs.cut-off }}
+        INPUT_KEEP_N_MOST_RECENT: ${{ inputs.keep-n-most-recent }}
+        INPUT_DRY_RUN: ${{ inputs.dry-run }}
+      run: |
+        set -euo pipefail
+        if ! command -v python3 >/dev/null 2>&1; then
+          echo "::error::python3 is required to run actions/ghcr-cleanup but was not found on PATH."
+          exit 1
+        fi
+        python3 "${ACTION_PATH}/ghcr_cleanup.py"
